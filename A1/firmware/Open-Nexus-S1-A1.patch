@@ -1,0 +1,644 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3889956..65f77ad 100755
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,6 +9,13 @@ add_definitions(-DLV_LVGL_H_INCLUDE_SIMPLE)
+ # Check if the environment variable BOARD is defined
+ if(DEFINED ENV{BOARD})
+     add_compile_definitions($ENV{BOARD})
++    option(OPEN_S1_A1 "Open Nexus S1 - hardware A1.1" OFF)
++    if(OPEN_S1_A1)
++        if(NOT "$ENV{BOARD}" STREQUAL "NEXUSS1_1")
++            message(FATAL_ERROR "OPEN_S1_A1 requires BOARD=NEXUSS1_1")
++        endif()
++        add_compile_definitions(OPEN_S1_A1=1)
++    endif()
+ else()
+     message(FATAL_ERROR "Environment variable BOARD is not set")
+ endif()
+diff --git a/main/boards/drivers/EMC2302.cpp b/main/boards/drivers/EMC2302.cpp
+index 66f5231..8812d5d 100644
+--- a/main/boards/drivers/EMC2302.cpp
++++ b/main/boards/drivers/EMC2302.cpp
+@@ -48,6 +48,12 @@ esp_err_t EMC2302_get_fan_speed(int channel, uint16_t *dst)
+     // 3 LSBs are unused
+     int rpm_raw = (tach_msb << 5) | (tach_lsb >> 3) ;
+ 
++#if defined(OPEN_S1_A1)
++    if (rpm_raw == 0) {
++        *dst = 0;
++        return ESP_FAIL;
++    }
++#endif
+     const int poles = 2;
+     const int n = 5; // number of edges measured (typically five for a two-pole fan)
+ 
+diff --git a/main/boards/drivers/rev7/TPS546.cpp b/main/boards/drivers/rev7/TPS546.cpp
+index 7101735..f11c307 100644
+--- a/main/boards/drivers/rev7/TPS546.cpp
++++ b/main/boards/drivers/rev7/TPS546.cpp
+@@ -144,7 +144,11 @@ static esp_err_t smb_write_command(uint8_t command)
+  */
+ static esp_err_t smb_read_word(uint8_t command, uint16_t *result)
+ {
++#if defined(OPEN_S1_A1)
++    uint8_t data[2] = {};
++#else
+     uint8_t data[2];
++#endif
+     esp_err_t err = ESP_FAIL;
+ 
+     i2c_cmd_handle_t cmd = i2c_cmd_link_create();
+@@ -194,10 +198,19 @@ static esp_err_t smb_read_block(uint8_t command, uint8_t *data, uint8_t len)
+ {
+     //malloc a buffer len+1 to store the length byte
+     uint8_t *buf = (uint8_t *)malloc(len+1);
++#if defined(OPEN_S1_A1)
++    if (!buf) return ESP_FAIL;
++#endif
+     if (i2c_master_register_read(TPS546_I2CADDR, command, buf, len+1) != ESP_OK) {
+         free(buf);
+         return ESP_FAIL;
+     }
++#if defined(OPEN_S1_A1)
++    if (buf[0] != len) {
++        free(buf);
++        return ESP_FAIL;
++    }
++#endif
+     //copy the data into the buffer
+     memcpy(data, buf+1, len);
+     free(buf);
+@@ -372,7 +385,11 @@ static uint16_t float_2_slinear11(float value)
+         return 0;
+     }
+ 
++#if defined(OPEN_S1_A1)
++    result = (((unsigned)(-exponent) & 31u) << 11) | ((unsigned)mantissa & 0x7ffu);
++#else
+     result = (( (~exponent + 1) << 11) & 0xF800) + mantissa;
++#endif
+ 
+     return result;
+ }
+@@ -390,7 +407,12 @@ static float ulinear16_2_float(uint16_t value)
+     int exponent;
+     float result;
+ 
++#if defined(OPEN_S1_A1)
++    // All A1 conversions use the verified mode (relative limits, exponent -9).
++    voutmode = 0x97;
++#else
+     smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
++#endif
+ 
+     if (voutmode & 0x10) {
+         // exponent is negative
+@@ -415,7 +437,12 @@ static uint16_t float_2_ulinear16(float value)
+     float exponent;
+     uint16_t result;
+ 
++#if defined(OPEN_S1_A1)
++    // All A1 conversions use the verified mode (relative limits, exponent -9).
++    voutmode = 0x97;
++#else
+     smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
++#endif
+     if (voutmode & 0x10) {
+         // exponent is negative
+         exponent = -1 * ((~voutmode & 0x1F) + 1);
+@@ -428,6 +455,66 @@ static uint16_t float_2_ulinear16(float value)
+     return result;
+ }
+ 
++#if defined(OPEN_S1_A1)
++// Open Nexus S1. Only compiled for the explicit A1 build.
++// A command readback is not proof of actual output voltage.
++static bool a1ControlReady = false;
++static bool a1VerifyControl()
++{
++    uint8_t value = 0;
++    return smb_read_byte(PMBUS_ON_OFF_CONFIG, &value) == ESP_OK &&
++           value == TPS546_INIT_ON_OFF_CONFIG;
++}
++
++static bool a1PrepareControl()
++{
++    a1ControlReady = false;
++    uint8_t op = 0xff;
++    return smb_write_byte(PMBUS_OPERATION, OPERATION_OFF) == ESP_OK &&
++           smb_write_byte(PMBUS_ON_OFF_CONFIG, TPS546_INIT_ON_OFF_CONFIG) == ESP_OK &&
++           a1VerifyControl() &&
++           smb_read_byte(PMBUS_OPERATION, &op) == ESP_OK && op == OPERATION_OFF;
++}
++
++static bool a1AllowStart()
++{
++    if (a1ControlReady && a1VerifyControl()) return true;
++    a1ControlReady = false;
++    (void)smb_write_byte(PMBUS_OPERATION, OPERATION_OFF);
++    return false;
++}
++#endif
++
++#if defined(OPEN_S1_A1)
++static bool a1ConfigOK = false;
++static bool a1Stop()
++{
++    a1ControlReady = false;
++    a1ConfigOK = false;
++    (void)smb_write_byte(PMBUS_OPERATION, OPERATION_OFF);
++    return false;
++}
++static bool a1Match(uint8_t command, uint16_t expected)
++{
++    uint16_t word = 0;
++    return smb_read_word(command, &word) == ESP_OK && word == expected;
++}
++static bool a1ModeOK()
++{
++    uint8_t mode = 0;
++    return smb_read_byte(PMBUS_VOUT_MODE, &mode) == ESP_OK && mode == 0x97;
++}
++static bool a1LimitsOK()
++{
++    uint16_t scale = 0;
++    return a1ModeOK() &&
++        smb_read_word(PMBUS_VOUT_SCALE_LOOP, &scale) == ESP_OK &&
++        slinear11_2_float(scale) == 0.25f &&
++        a1Match(PMBUS_VOUT_MIN, (uint16_t)(0.9f * 512.0f)) &&
++        a1Match(PMBUS_VOUT_MAX, (uint16_t)(1.3f * 512.0f));
++}
++#endif
++
+ /*--- Public TPS546 functions ---*/
+ 
+ /**
+@@ -457,6 +544,14 @@ int TPS546_init(const TPS546_CONFIG &config)
+     }*/
+ 
+     /* Establish communication with regulator */
++#if defined(OPEN_S1_A1)
++    a1ControlReady = false;
++    if (smb_read_block(PMBUS_IC_DEVICE_ID, data, 6) != ESP_OK ||
++        memcmp(data, DEVICE_ID2, 6) != 0 || !a1PrepareControl()) {
++        ESP_LOGE(TAG, "A1: TPS546D24A identification or startup check failed");
++        return -1;
++    }
++#else
+     smb_read_block(PMBUS_IC_DEVICE_ID, data, 6); //the DEVICE_ID block first byte is the length.
+     ESP_LOGI(TAG, "Device ID: %02x %02x %02x %02x %02x %02x", data[0], data[1], data[2], data[3], data[4], data[5]);
+     /* There's 3 different known device IDs observed so far */
+@@ -472,6 +567,7 @@ int TPS546_init(const TPS546_CONFIG &config)
+             ON_OFF_CONFIG_POLARITY | ON_OFF_CONFIG_DELAY;
+     ESP_LOGI(TAG, "Power config-ON_OFF_CONFIG: %02x", u8_value);
+     smb_write_byte(PMBUS_ON_OFF_CONFIG, u8_value);
++#endif
+ 
+     /* Read version number and see if it matches */
+     TPS546_read_mfr_info(read_mfr_revision);
+@@ -481,9 +577,25 @@ int TPS546_init(const TPS546_CONFIG &config)
+     // ESP_LOGI(TAG, "--------------------------------");
+     // ESP_LOGI(TAG, "Config version mismatch, writing new config values");
+     ESP_LOGI(TAG, "Writing new config values");
++#if defined(OPEN_S1_A1)
++    // All A1 conversions use the verified mode (relative limits, exponent -9).
++    voutmode = 0x97;
++#else
+     smb_read_byte(PMBUS_VOUT_MODE, &voutmode);
++#endif
+     ESP_LOGI(TAG, "VOUT_MODE: %02x", voutmode);
++#if defined(OPEN_S1_A1)
++    if (!a1ModeOK()) return -1;
++    a1ConfigOK = true;
++#endif
+     TPS546_write_entire_config();
++#if defined(OPEN_S1_A1)
++    if (!a1ConfigOK || !a1VerifyControl() || !a1LimitsOK()) {
++        a1ControlReady = false;
++        ESP_LOGE(TAG, "A1: control or voltage limits did not match");
++        return -1;
++    }
++#endif
+     //}
+ 
+     // /* Show temperature */
+@@ -536,6 +648,10 @@ int TPS546_init(const TPS546_CONFIG &config)
+     ESP_LOGI(TAG, "%02x %02x %02x %02x %02x", comp_config[0], comp_config[1],
+         comp_config[2], comp_config[3], comp_config[4]);
+ 
++#if defined(OPEN_S1_A1)
++    if (!a1ConfigOK || memcmp(comp_config, tps546_config.compensation_config, 5) != 0) return -1;
++    a1ControlReady = true;
++#endif
+     is_initialized = true;
+     TPS546_clear_faults();
+ 
+@@ -637,7 +753,12 @@ void TPS546_write_entire_config(void)
+ 
+     /* set up the ON_OFF_CONFIG */
+     ESP_LOGI(TAG, "Setting ON_OFF_CONFIG");
++#if defined(OPEN_S1_A1)
++    if (!a1VerifyControl()) {
++        a1ConfigOK = false;
++#else
+     if (smb_write_byte(PMBUS_ON_OFF_CONFIG, TPS546_INIT_ON_OFF_CONFIG) != ESP_OK) {
++#endif
+         ESP_LOGE(TAG, "Failed to write ON_OFF_CONFIG");
+         return;
+     }
+@@ -691,7 +812,12 @@ void TPS546_write_entire_config(void)
+     ESP_LOGI(TAG, "VOUT_MIN: %.2f", tps546_config.vout_min);
+     smb_write_word(PMBUS_VOUT_MIN, float_2_ulinear16(tps546_config.vout_min));
+     if (!TPS546_write_vout_limit_ratios(tps546_config.vout_command)) {
++#if defined(OPEN_S1_A1)
++        a1ConfigOK = false;
++        return;
++#else
+         ESP_LOGW(TAG, "Failed to write VOUT limit ratios; continuing with existing limits");
++#endif
+     }
+ 
+     /* iout current */
+@@ -946,37 +1072,78 @@ bool TPS546_set_vout(float volts)
+         // turn off output
+         if (smb_write_byte(PMBUS_OPERATION, OPERATION_OFF) != ESP_OK) {
+             ESP_LOGE(TAG, "Could not turn off Vout");
++#if defined(OPEN_S1_A1)
++            return a1Stop();
++#else
+             return false;
++#endif
+         }
++#if defined(OPEN_S1_A1)
++        uint8_t op = 0xff;
++        if (smb_read_byte(PMBUS_OPERATION, &op) != ESP_OK || op != OPERATION_OFF)
++            return a1Stop();
++#endif
+         return true;
+     }
+ 
+     // check range
+     if ((volts < tps546_config.vout_min) || (volts > tps546_config.vout_max)) {
+         ESP_LOGE(TAG, "Voltage requested (%f V) is out of range", volts);
++#if defined(OPEN_S1_A1)
++        return a1Stop();
++#else
+         return false;
++#endif
+     }
+ 
+     // set output voltage
++#if defined(OPEN_S1_A1)
++    if (!(volts >= 0.9f && volts <= 1.3f) || !a1AllowStart() || !a1LimitsOK()) return a1Stop();
++    value = (uint16_t)(volts * 512.0f);
++#else
+     value = float_2_ulinear16(volts);
++#endif
+     if (smb_write_word(PMBUS_VOUT_COMMAND, value) != ESP_OK) {
+         ESP_LOGE(TAG, "Could not set Vout to %1.2f V", volts);
++#if defined(OPEN_S1_A1)
++        return a1Stop();
++#else
+         return false;
++#endif
+     }
+ 
+     if (!TPS546_write_vout_limit_ratios(volts)) {
++#if defined(OPEN_S1_A1)
++        return a1Stop();
++#else
+         ESP_LOGW(TAG, "Could not update Vout limit ratios; continuing with existing limits");
++#endif
+     }
+ 
+     ESP_LOGI(TAG, "Vout changed to %1.2f V", volts);
+ 
+     // turn on output
+     TPS546_clear_faults();
++#if defined(OPEN_S1_A1)
++    if (!a1AllowStart() || !a1LimitsOK() || !a1Match(PMBUS_VOUT_COMMAND, value)) {
++        ESP_LOGE(TAG, "A1: refusing OPERATION_ON on control or readback fault");
++        return a1Stop();
++    }
++#endif
+     if (smb_write_byte(PMBUS_OPERATION, OPERATION_ON) != ESP_OK) {
+         ESP_LOGE(TAG, "Could not turn on Vout");
++#if defined(OPEN_S1_A1)
++        return a1Stop();
++#else
+         return false;
++#endif
+     }
+ 
++#if defined(OPEN_S1_A1)
++    uint8_t op = 0;
++    if (smb_read_byte(PMBUS_OPERATION, &op) != ESP_OK || op != OPERATION_ON)
++        return a1Stop();
++#endif
+     return true;
+ }
+ 
+@@ -1123,7 +1290,11 @@ bool TPS546::disable_vout()
+     if (!m_initialized) {
+         return true;
+     }
++#if defined(OPEN_S1_A1)
++    return TPS546_set_vout(0.0f);
++#else
+     return smb_write_byte(PMBUS_OPERATION, OPERATION_OFF) == ESP_OK;
++#endif
+ }
+ 
+ void TPS546::status()
+diff --git a/main/boards/drivers/rev7/TPS546.h b/main/boards/drivers/rev7/TPS546.h
+index 90626b2..78c9fb2 100644
+--- a/main/boards/drivers/rev7/TPS546.h
++++ b/main/boards/drivers/rev7/TPS546.h
+@@ -18,7 +18,14 @@
+ /* when the config revision stored in the TPS546 doesn't match, these values are used */
+ 
+ 
++#if defined(OPEN_S1_A1)
++#ifndef NEXUSS1_1
++#error OPEN_S1_A1 requires NEXUSS1_1
++#endif
++#define TPS546_INIT_ON_OFF_CONFIG 0x1F // TI Table 7-20, positive EN + OPERATION, immediate stop
++#else
+ #define TPS546_INIT_ON_OFF_CONFIG 0x18 /* use ON_OFF command to control power */
++#endif
+ #define OPERATION_OFF 0x00
+ #define OPERATION_ON  0x80
+ 
+diff --git a/main/boards/nexuss1.cpp b/main/boards/nexuss1.cpp
+index e081909..233bd02 100644
+--- a/main/boards/nexuss1.cpp
++++ b/main/boards/nexuss1.cpp
+@@ -159,11 +159,21 @@ const EthPins *NexusS1::getEthPins()
+ 
+ bool NexusS1::initBoard()
+ {
++#if defined(OPEN_S1_A1)
++    // GPIO21 controls the two LDOs and VR_EN through R607 on A1.1.
++    ESP_ERROR_CHECK(gpio_set_level(NEXUS_LDO_EN_PIN, 0));
++    ESP_ERROR_CHECK(gpio_set_direction(NEXUS_LDO_EN_PIN, GPIO_MODE_OUTPUT));
++    ESP_ERROR_CHECK(gpio_set_level(NEXUS_ASIC_RST_PIN, 0));
++    ESP_ERROR_CHECK(gpio_set_direction(NEXUS_ASIC_RST_PIN, GPIO_MODE_OUTPUT));
++#endif
+     Board::initBoard();
+ 
+     SERIAL_init();
+ 
+     if (i2c_master_init() != ESP_OK) {
++#if defined(OPEN_S1_A1)
++        m_wrongBoard = true;
++#endif
+         ESP_LOGE(TAG, "I2C initializing failed");
+         return false;
+     }
+@@ -171,9 +181,17 @@ bool NexusS1::initBoard()
+     m_numTempSensors = detectNumTempSensors();
+     ESP_LOGI(TAG, "found %d ASIC temp measuring sensors", m_numTempSensors);
+ 
++#if defined(OPEN_S1_A1)
++    if (!EMC2302_init(m_fanInvertPolarity)) {
++        m_wrongBoard = true;
++        return false;
++    }
++#else
+     EMC2302_init(m_fanInvertPolarity);
++#endif
+     setFanSpeed(m_fanPerc);
+ 
++#if !defined(OPEN_S1_A1)
+     // power stays off until initAsics(): LDOs off, ASICs in reset
+     gpio_reset_pin(NEXUS_LDO_EN_PIN);
+     gpio_set_direction(NEXUS_LDO_EN_PIN, GPIO_MODE_OUTPUT);
+@@ -182,6 +200,7 @@ bool NexusS1::initBoard()
+     gpio_reset_pin(NEXUS_ASIC_RST_PIN);
+     gpio_set_direction(NEXUS_ASIC_RST_PIN, GPIO_MODE_OUTPUT);
+     gpio_set_level(NEXUS_ASIC_RST_PIN, 0);
++#endif
+ 
+     return true;
+ }
+@@ -189,27 +208,70 @@ bool NexusS1::initBoard()
+ // same sequence as the vendor firmware and the NerdQAxe++ rev7
+ bool NexusS1::initAsics()
+ {
++#if defined(OPEN_S1_A1)
++    auto abortStart = [this]() {
++        m_wrongBoard = true; // latch subsequent nonzero board requests out
++        m_isInitialized = false;
++        m_isBuckInitialized = false;
++        setAsicReset(false);
++        LDO_disable(); // lower hard enable before waiting for PMBus
++        if (!setVoltage(0.0f)) ESP_LOGE(TAG, "A1: OFF command not confirmed");
++        return false;
++    };
++    if (m_wrongBoard || !setVoltage(0.0f)) return abortStart();
++    LDO_disable();
++    setAsicReset(false);
++    uint16_t rpm = 0;
++    if (EMC2302_set_fan_speed(0, 1.0f) != ESP_OK) return abortStart();
++    vTaskDelay(pdMS_TO_TICKS(2000));
++    if (EMC2302_get_fan_speed(0, &rpm) != ESP_OK || !rpm ||
++        TMP1075_read_temperature(0) <= 0.0f || TMP1075_read_temperature(1) <= 0.0f) {
++        ESP_LOGE(TAG, "A1: missing M2 tach or board temperature");
++        return abortStart();
++    }
++#else
+     setVoltage(0.0f);
+     LDO_disable();
++#endif
+     setAsicReset(false);
+     vTaskDelay(pdMS_TO_TICKS(250));
+ 
++#if !defined(OPEN_S1_A1)
+     LDO_enable();
+     vTaskDelay(pdMS_TO_TICKS(100));
++#endif
+ 
+     if (!m_tps->init(m_numPhases, m_imax, m_ifault)) {
+         ESP_LOGE(TAG, "error initializing buck regulator");
++#if defined(OPEN_S1_A1)
++        return abortStart();
++#else
+         return false;
++#endif
+     }
+ 
++#if defined(OPEN_S1_A1)
++    // Only raise the shared line after device ID, OPERATION OFF, EN mode,
++    // voltage limit and compensation readback succeeded.
++    if (gpio_set_level(NEXUS_LDO_EN_PIN, 1) != ESP_OK) return abortStart();
++    vTaskDelay(pdMS_TO_TICKS(100));
++#endif
+     if (!checkBoardVariant()) {
++#if defined(OPEN_S1_A1)
++        return abortStart();
++#else
+         return false;
++#endif
+     }
+ 
+     const float init_voltage = static_cast<float>(std::max(m_initVoltageMillis, m_asicVoltageMillis)) / 1000.0f;
+     if (!setVoltage(init_voltage)) {
+         ESP_LOGE(TAG, "failed to set init voltage");
++#if defined(OPEN_S1_A1)
++        return abortStart();
++#else
+         return false;
++#endif
+     }
+     vTaskDelay(pdMS_TO_TICKS(500));
+     m_isBuckInitialized = true;
+@@ -219,9 +281,17 @@ bool NexusS1::initAsics()
+ 
+     SERIAL_clear_buffer();
+     m_chipsDetected = m_asics->init(m_asicFrequency, m_asicCount, m_asicMaxDifficulty, m_vrFrequency);
+-    if (!m_chipsDetected) {
++    if (!m_chipsDetected
++#if defined(OPEN_S1_A1)
++        || m_chipsDetected != 1
++#endif
++    ) {
+         ESP_LOGE(TAG, "error initializing asics!");
++#if defined(OPEN_S1_A1)
++        return abortStart();
++#else
+         return false;
++#endif
+     }
+ 
+     int maxBaud = m_asics->setMaxBaud();
+@@ -232,7 +302,11 @@ bool NexusS1::initAsics()
+ 
+     if (!setVoltage(static_cast<float>(m_asicVoltageMillis) / 1000.0f)) {
+         ESP_LOGE(TAG, "failed to set final voltage");
++#if defined(OPEN_S1_A1)
++        return abortStart();
++#else
+         return false;
++#endif
+     }
+ 
+     m_isInitialized = true;
+@@ -253,7 +327,11 @@ int NexusS1::chipsAnsweringAtProbeVoltage()
+     SERIAL_clear_buffer();
+     int answered = m_asics->probeChipCount(m_asicCount);
+     setAsicReset(false);
++#if defined(OPEN_S1_A1)
++    if (!m_tps->disable_vout()) return -1;
++#else
+     m_tps->disable_vout();
++#endif
+     vTaskDelay(pdMS_TO_TICKS(250));
+     return answered;
+ }
+@@ -299,10 +377,30 @@ bool NexusS1::setVoltage(float core_voltage)
+     }
+     if (core_voltage == 0.0f) {
+         ESP_LOGW(TAG, "Disable ASIC voltage");
++#if defined(OPEN_S1_A1)
++        if (!m_tps->disable_vout()) {
++            m_wrongBoard = true;
++            setAsicReset(false);
++            LDO_disable();
++            return false;
++        }
++        return true;
++#else
+         return m_tps->disable_vout();
++#endif
+     }
+     ESP_LOGI(TAG, "Set ASIC voltage = %.3fV per chip", core_voltage);
++#if defined(OPEN_S1_A1)
++    if (!m_tps->set_vout(core_voltage)) {
++        m_wrongBoard = true;
++        setAsicReset(false);
++        LDO_disable();
++        return false;
++    }
++    return true;
++#else
+     return m_tps->set_vout(core_voltage);
++#endif
+ }
+ 
+ void NexusS1::requestChipTemps()
+@@ -328,7 +426,7 @@ void NexusS1::LDO_disable()
+     gpio_set_level(NEXUS_LDO_EN_PIN, 0);
+ }
+ 
+-// the TPS546 is switched by PMBus OPERATION (ON_OFF_CONFIG 0x18), there is no enable GPIO
++// A1.1 couples EN to the LDO GPIO. Stock S1 uses only PMBus.
+ void NexusS1::VREG_enable() {}
+ void NexusS1::VREG_disable() {}
+ 
+diff --git a/main/boards/nexuss1_1.cpp b/main/boards/nexuss1_1.cpp
+index dd7b21b..2d76021 100644
+--- a/main/boards/nexuss1_1.cpp
++++ b/main/boards/nexuss1_1.cpp
+@@ -33,9 +33,15 @@ NexusS1_1::NexusS1_1() : NexusS1()
+ {
+     // the NexusS1 constructor has already taken over the settings of the vendor firmware; the
+     // S1-1 vendor firmware stores the chip voltage itself (1225 mV), nothing to convert
++#if defined(OPEN_S1_A1)
++    m_deviceModel = "Open Nexus S1 A1.1";
++    m_displayName = "Open Nexus S1";
++    m_miningAgent = "Open-Nexus-S1-A1.1";
++#else
+     m_deviceModel = "Nexus S1-1";
+     m_displayName = "Nexus S1";
+     m_miningAgent = "Nexus-S1-1";
++#endif
+     m_asicCount = 1;
+     m_imax = 80;
+     m_ifault = 90.0f;
+@@ -57,7 +63,11 @@ NexusS1_1::NexusS1_1() : NexusS1()
+ 
+ float NexusS1_1::getVRTemp()
+ {
++#if defined(OPEN_S1_A1)
++    float t = TMP1075_read_temperature(1); // U38 strapped to 0x49
++#else
+     float t = TMP1075_read_temperature(0);
++#endif
+     return t ? t : m_tps->get_temperature();
+ }
+ 
+@@ -67,6 +77,14 @@ float NexusS1_1::getVRTemp()
+ bool NexusS1_1::checkBoardVariant()
+ {
+     int answered = chipsAnsweringAtProbeVoltage();
++#if defined(OPEN_S1_A1)
++    if (answered != 1) {
++        m_wrongBoard = true;
++        ESP_LOGE(TAG, "A1: expected one BM1373 response, got %d", answered);
++        return false;
++    }
++    return true;
++#else
+     if (answered >= 2) {
+         m_wrongBoard = true;
+         LDO_disable();
+@@ -80,4 +98,5 @@ bool NexusS1_1::checkBoardVariant()
+         ESP_LOGW(TAG, "no chip answered at %.2f V", NEXUS_PROBE_VOLTAGE);
+     }
+     return true;
++#endif
+ }
+diff --git a/tools/test_ca_bundle.py b/tools/test_ca_bundle.py
+index 2583fd4..5bd2974 100644
+--- a/tools/test_ca_bundle.py
++++ b/tools/test_ca_bundle.py
+@@ -42,7 +42,7 @@ def check_build(build_dir, idf_path):
+     for key in ("MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL", "MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN",
+                 "MBEDTLS_CERTIFICATE_BUNDLE_DEPRECATED_LIST"):
+         require(not config.get(key), f"Build must disable {key}")
+-    require(config.get("MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH") == str(BUNDLE.relative_to(ROOT)),
++    require(config.get("MBEDTLS_CUSTOM_CERTIFICATE_BUNDLE_PATH") == BUNDLE.relative_to(ROOT).as_posix(),
+             "Build must use the pinned CA file")
+     generator = Path(idf_path) / "components/mbedtls/esp_crt_bundle/gen_crt_bundle.py"
+     with tempfile.TemporaryDirectory() as temporary:

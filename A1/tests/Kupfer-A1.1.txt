@@ -1,0 +1,12 @@
+SW1  h=0.040 mm  n=   28535  0.6075 mOhm  21.37 mV  0.752 W  ports(mV)=[21.37  0.  ]
+SW1  h=0.020 mm  n=  114006  0.6060 mOhm  21.32 mV  0.750 W  ports(mV)=[21.32  0.  ]
+Mesh difference: 0.25 %
+SW2  h=0.040 mm  n=   29224  0.5831 mOhm  20.51 mV  0.722 W  ports(mV)=[20.51  0.  ]
+SW2  h=0.020 mm  n=  117195  0.5795 mOhm  20.39 mV  0.717 W  ports(mV)=[20.39  0.  ]
+Mesh difference: 0.61 %
+CORE h=0.180 mm  n=  563967  0.3444 mOhm  24.23 mV  1.705 W  ports(mV)=[24.15 24.32  0.  ]
+CORE h=0.120 mm  n= 1269706  0.3429 mOhm  24.13 mV  1.698 W  ports(mV)=[24.07 24.19  0.  ]
+Mesh difference: 0.43 %
+GND  h=0.180 mm  n=  856490  0.3285 mOhm  23.11 mV  1.626 W  ports(mV)=[-22.66 -23.56   0.  ]
+GND  h=0.120 mm  n= 1923061  0.3273 mOhm  23.03 mV  1.620 W  ports(mV)=[-22.63 -23.42   0.  ]
+Mesh difference: 0.37 %

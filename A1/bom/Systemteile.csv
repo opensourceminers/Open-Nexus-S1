@@ -1,0 +1,15 @@
+Anzahl;Zuordnung;Baugruppe;Ausführung;Hinweis
+1;Leiterplatte;Open Nexus S1 A1.1;90 × 165 × 1,6 mm mit sechs Kupferlagen;Daten und Lagenaufbau in A1/CAM
+1;J10 und J11;LILYGO T-Display-S3 ESP32-S3 mit Display;Variante ohne Touch mit P1 und P2;USB rechts
+2;Modulseite;Einreihige Stiftleiste 1×12 mit 2,54 mm Raster;Passend zu Samtec SSW;Nur falls am Modul nicht bereits montiert
+1;F1;MINI-Flachsicherung;Höchstens 20 A nach Rating des Halters 3568;Auf Netzteil und Leitungsquerschnitt abstimmen
+1;J1;Gegenstecker für XT30PW-M mit Leitung;Polung nach Aufdruck, +12 V am unteren Stift;Mit Zugentlastung
+1;Extern;Geregelte 12-V-DC-Versorgung;Mit Kurzschlussschutz;Leistung nach Betriebspunkt einschließlich Wandler und Lüfter
+1;U21;ASIC-Kühler mit Halter und Gegenplatte;Kühlerbasis 68 × 65 mm;Isoliert montieren, C63 und U37 aussparen
+1 Satz;U21;Wärmeleitmaterial und Isolierteile;Passend zur Chipoberfläche;Dünn und vollflächig
+1;U101 und U102;Kühlprofil über den Leistungsstufen;68 × 12 mm;Abstand zu Spulen und Elkos einhalten
+1 Satz;U101 und U102;Wärmeleitpads und Halterung;Zwei Kontaktflächen 6,4 × 4,4 mm;Kein Druck auf benachbarte Bauteile
+1;M2;Vierpoliger 12-V-PWM-Lüfter;Für den ASIC-Kühler;Tachosignal wird beim Start geprüft
+1 Satz;Montage;Abstandshalter, isolierende Auflagen, Schrauben und Rahmen;Sechs Löcher Ø 3,2 mm;Leiterplatte nicht verspannen
+0;M1 und M3;Zusatzlüfter;Optional;M3 teilt PWM mit M1 und hat keine Tachorückführung
+0;J12;5-V-ARGB-Zubehör;Optional;Signal über GPIO16
